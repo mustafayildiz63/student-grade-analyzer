@@ -55,7 +55,12 @@ def validate_scores(
 
 def make_group_masks(table: npt.NDArray[np.float64]) -> dict[str, npt.NDArray[np.bool_]]:
     """Split students into three disjoint groups by final grade (G3)."""
+
     g3 = table[:, G3]
+    nan_values=np.isnan(g3).sum()
+
+    if  nan_values > 0:
+        raise ValueError(f"Found {nan_values} missing final grades G3")
     return {
         "zero_grade": g3 == 0,
         "nonzero_failure": (g3 > 0) & (g3 < PASS_MARK),
