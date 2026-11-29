@@ -1,11 +1,29 @@
-import numpy as np 
+import numpy as np
 import numpy.typing as npt
+
 from data import load_data
+
+# Single source of truth for column order
+COLUMNS = ["G1", "G2", "G3", "studytime", "failures", "absences"]
+IDX = {name: i for i, name in enumerate(COLUMNS)}
+G1, G3 = IDX["G1"], IDX["G3"]
+STUDYTIME, FAILURES, ABSENCES = IDX["studytime"], IDX["failures"], IDX["absences"]
+
+PASS_MARK = 10
+LOW = np.array([0, 0, 0, 1, 0, 0])
+HIGH = np.array([20, 20, 20, 4, 4, 365])  # domain limits, not fitted to the data
+
+GROUP_LABELS = {
+    "zero_grade": "Zero Grade Group",
+    "nonzero_failure": "Nonzero Failure Group",
+    "passed": "Passed Group",
+}
+
 
 
 def validate_scores(
     scores: npt.NDArray[np.float64],
-    n_subjects: int,
+    n_columns: int,
     low: float | npt.NDArray = 0.0,
     high: float | npt.NDArray = 20.0,
 ) -> None:
@@ -16,13 +34,13 @@ def validate_scores(
     if not np.issubdtype(scores.dtype, np.floating):
         raise ValueError(f"Expected floating dtype, got {scores.dtype}.")
 
-    if scores.shape[1] != n_subjects:
-        raise ValueError(f"Expected {n_subjects} columns, got {scores.shape[1]}.")
+    if scores.shape[1] != n_columns:
+        raise ValueError(f"Expected {n_columns} columns, got {scores.shape[1]}.")
 
     lower = np.asarray(low, dtype=np.float64)
     upper = np.asarray(high, dtype=np.float64)
 
-    if lower.shape not in ((), (n_subjects,)) or upper.shape not in ((), (n_subjects,)):
+    if lower.shape not in ((), (n_columns,)) or upper.shape not in ((), (n_columns,)):
         raise ValueError("Invalid shape for validation bounds.")
 
     if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(upper)) or not np.all(lower <= upper):
@@ -35,75 +53,89 @@ def validate_scores(
         raise ValueError(f"Found {count} invalid values.")
 
 
-def main():
-    """Load, validate, and analyze student data."""
-    data = load_data()
-
-    columns = ["G1", "G2", "G3", "studytime", "failures", "absences"]
-    X = data[columns].to_numpy(dtype=np.float64)
-
-    # Validate inputs
-    low = np.array([0, 0, 0, 1, 0, 0])
-    high = np.array([20, 20, 20, 4, 4, 93])
-    validate_scores(scores=X, n_subjects=len(columns), low=low, high=high)
-    print("Validation passed!\n" + "="*50)
-
-    # Column mappings
-    G1, G2, G3, STUDYTIME, FAILURES, ABSENCES = range(6)
-    total_students = X.shape[0]
-    print(f"Total students: {total_students}")
-
-    # --- M4 Task 1: Academic Groupings ---
-    zero_grade = X[:, G3] == 0
-    nonzero_failure = (X[:, G3] > 0) & (X[:, G3] < 10)
-    passed = X[:, G3] >= 10
-
-    total_zero = zero_grade.sum()
-    total_nonzero_fail = nonzero_failure.sum()
-    total_passed = passed.sum()
-
-    print(f"Zero final grades       : {total_zero}")
-    print(f"Nonzero failing grades  : {total_nonzero_fail}")
-    print(f"Passing grades          : {total_passed}")
-
-    # Overlap and integrity checks
-    assert total_zero + total_nonzero_fail + total_passed == total_students
-    assert not np.any(zero_grade & nonzero_failure), "Overlap between zero and nonzero failure!"
-    assert not np.any(zero_grade & passed), "Overlap between zero and passed!"
-    assert not np.any(nonzero_failure & passed), "Overlap between nonzero failure and passed!"
-
-    # --- M4 Task 2: Scenario Analysis ---
-    print("\n" + "="*20 + " Scenario Analysis " + "="*20)
-    
-    # Scenario A: Including zeros
-    failure_rate_a = ((total_zero + total_nonzero_fail) / total_students) * 100
-    print(f"Scenario A (Includes Zeros) Failure Rate : {failure_rate_a:.2f}%")
-
-    # Scenario B: Excluding zeros
-    students_excluding_zeros = total_students - total_zero
-    failure_rate_b = (total_nonzero_fail / students_excluding_zeros) * 100
-    print(f"Scenario B (Excludes Zeros) Failure Rate : {failure_rate_b:.2f}%")
-
-    # --- M4 Task 3: Compare Academic Groups ---
-    print("\n" + "="*20 + " Group Mean Comparisons " + "="*20)
-    
-    masks = {
-        "Zero Grade Group": zero_grade,
-        "Nonzero Failure Group": nonzero_failure,
-        "Passed Group": passed,
+def make_group_masks(table: npt.NDArray[np.float64]) -> dict[str, npt.NDArray[np.bool_]]:
+    """Split students into three disjoint groups by final grade (G3)."""
+    g3 = table[:, G3]
+    return {
+        "zero_grade": g3 == 0,
+        "nonzero_failure": (g3 > 0) & (g3 < PASS_MARK),
+        "passed": g3 >= PASS_MARK,
     }
 
-    for name, mask in masks.items():
-        print(f"[{name}]")
-        print(f"  G1 Mean        : {X[mask, G1].mean():.2f}")
-        print(f"  Studytime Mean : {X[mask, STUDYTIME].mean():.2f}")
-        print(f"  Failures Mean  : {X[mask, FAILURES].mean():.2f}")
-        print(f"  Absences Mean  : {X[mask, ABSENCES].mean():.2f}")
+
+
+def count_groups(masks: dict[str, npt.NDArray[np.bool_]]) -> dict[str, int]:
+    return {name: int(mask.sum()) for name, mask in masks.items()}
+
+
+def compute_failure_rates(counts: dict[str, int], total_students: int) -> dict[str, float]:
+    """Failure rate in percent, with and without zero-grade students."""
+    failed = counts["zero_grade"] + counts["nonzero_failure"]
+    non_zero_students = total_students - counts["zero_grade"]
+    return {
+        "Scenario A (Includes Zeros)": failed / total_students * 100,
+        "Scenario B (Excludes Zeros)": (
+            counts["nonzero_failure"] / non_zero_students * 100
+            if non_zero_students > 0
+            else float("nan")
+        ),
+    }
+
+
+def compute_group_means(
+    table: npt.NDArray[np.float64],
+    masks: dict[str, npt.NDArray[np.bool_]],
+) -> dict[str, dict[str, float]]:
+    """Mean of key columns per group (NaN for an empty group)."""
+    features = {"G1": G1, "Studytime": STUDYTIME, "Failures": FAILURES, "Absences": ABSENCES}
+    return {
+        name: {
+            label: float(table[mask, col].mean()) if mask.any() else float("nan")
+            for label, col in features.items()
+        }
+        for name, mask in masks.items()
+    }
+
+
+def print_report(
+    total_students: int,
+    counts: dict[str, int],
+    rates: dict[str, float],
+    means: dict[str, dict[str, float]],
+) -> None:
+    print(f"Total students: {total_students}")
+    for name, count in counts.items():
+        print(f"{GROUP_LABELS[name]:<25}: {count}")
+
+    print("\n" + "=" * 20 + " Scenario Analysis " + "=" * 20)
+    for name, rate in rates.items():
+        print(f"{name} Failure Rate : {rate:.2f}%")
+
+    print("\n" + "=" * 20 + " Group Mean Comparisons " + "=" * 20)
+    for name, group_means in means.items():
+        print(f"[{GROUP_LABELS[name]}]")
+        for label, value in group_means.items():
+            print(f"  {label:<10} Mean : {value:.2f}")
         print("-" * 30)
+
+
+def main() -> None:
+    """Load, validate, and analyze student data."""
+    data = load_data()
+    table = data[COLUMNS].to_numpy(dtype=np.float64)
+
+    validate_scores(scores=table, n_columns=len(COLUMNS), low=LOW, high=HIGH)
+    print("Validation passed!\n" + "=" * 50)
+
+    total_students = table.shape[0]
+    masks = make_group_masks(table)
+    counts = count_groups(masks)
+    assert sum(counts.values()) == total_students  # groups are complete and disjoint
+
+    rates = compute_failure_rates(counts, total_students)
+    means = compute_group_means(table, masks)
+    print_report(total_students, counts, rates, means)
 
 
 if __name__ == "__main__":
     main()
-
-
-
